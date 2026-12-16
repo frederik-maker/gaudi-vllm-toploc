@@ -1,6 +1,6 @@
 # Gaudi 2 · paid Testnet release
 
-**Request to FLOP Labs** — ship one Gaudi 2 miner pack that takes a newly sponsored account from signed TPC measurement through paid inference and renewal on an eight-card node. Use one OpenAI-compatible model route and one account per node. The candidate supports eight data-parallel replicas of Qwen3-8B or Qwen3-32B-FP8. This path can leave the NVIDIA multi-model controller unchanged.
+**Request to FLOP Labs** — ship one Gaudi 2 miner pack that takes a newly sponsored account from signed TPC measurement through paid inference and renewal on an eight-card node. Use one OpenAI-compatible model route and one account per node. Start with Qwen3-8B on a single route. The backend also supports TP2/4/8 and two isolated Qwen3 routes. DeepSeek requires a separate runtime decision.
 
 The [Testnet installer guide](https://docs.flop.network/docs/run-miner?network=testnet) currently covers first calibration for already bonded Gaudi 2 accounts. New sponsorship, serving and renewal still need FLOP support. The public worker exposes a concrete hardware incompatibility. The private issuer and sponsor configuration cannot be determined from that image.
 
@@ -18,7 +18,7 @@ The default downloads the pinned 8B weights (16.4 GB), Intel runtime and FLOP pr
 
 ## The worker change
 
-Run `./gaudi worker-check` on any Python 3.10+ machine. It checks two fixed linux/amd64 GHCR manifests and reads only their worker layers (~11 MB combined). It verifies the layer digests, searches the bundle and compares both model examples against this repo. It never runs downloaded JS. The [inspection code](worker_check.py) contains the digests and search strings.
+Run `./gaudi worker-check` on any Python 3.10+ machine. It checks the pinned linux/amd64 GHCR manifests, both worker layers and the small DeepSeek execution profile layer. It verifies the layer digests, searches the bundle and compares both model examples against this repo. It never runs downloaded JS. The [inspection code](worker_check.py) contains the digests and search strings.
 
 | In /repo/sdk/miner-worker/ | 0.1.745 | 0.1.768 |
 | --- | ---: | ---: |
@@ -75,10 +75,29 @@ TOPLOC_PRECISION=bf16
 
 The worker appends `/chat/completions` and reads authenticated `/health` at the origin. A worker in a separate container needs a private network route. Health reports the experimental build and the local Docker image ID when launched by this repo. FLOP must bind its approved runtime and chat codec to its release. The [public catalog](https://github.com/flop-labs/network/blob/2e48fe50659216da76e638284cb6a290d4a26b47/releases/models/qwen3-20261211/catalog.json) identifies a different runtime image.
 
+## Tensor groups and dual routes
+
+~~~sh
+./gaudi release-check --model 32b-fp8 --cards 8 --tp 8
+./gaudi release-check --route 8b:4:1:8101 --route 32b-fp8:4:4:8102
+~~~
+
+The first layout loads one checkpoint across eight cards. The second keeps both checkpoints resident and serves four 8B turns plus one 32B-FP8 turn concurrently. Use `serve` with the identical arguments to expose those backends privately. Set the measured capacity from the actual layout. One TP8 group handles one sequence at a time.
+
+For [two-model discovery](https://github.com/flop-labs/network/blob/main/networks/testnet-model-routes.md), add Gaudi module groups to the supported provisioner. Keep separate checkpoint roots, policies, session keys and HTTPS endpoints in `SESSION_READY_MODELS_FILE`. Use a single account signer and shared capacity. Verify both admissions, simultaneous requests and cross-model hash rejection. Do not substitute NVIDIA identifiers for Gaudi devices.
+
+## DeepSeek V4.1 execution profile
+
+`./gaudi worker-check` verifies the digest of `/opt/flop-toploc/deepseek-v41-execution-profile.json` from layer 47 of [the pinned miner-vllm-toploc image](runtime.lock.json). It reports the version and commit independently of the hardware.
+
+- FLOP's v0.1.716 profile pins vLLM 0.31.0 at `db9527a46873454610df6dbedf79a36d6bf1a7f6`. It permits TP8 with DP1, PP1 and no expert or sequence parallelism.
+- The [Gaudi plugin release notes](https://github.com/vllm-project/vllm-gaudi/releases/tag/v0.33.0) list v0.30.0 as the final supported release for Gaudi 2.
+- **Decision for FLOP Labs** — qualify a compatible backport of the pinned engine or specify an alternate Gaudi 2 TP8 execution profile. Validate the [checkpoint](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017/tree/08c8657f02291e11b6f6b63e0e16014f8e748518), full 40-layer prefill, quantization, token accounting, capture and validator replay. The separate native TP8 bridge only emits local diagnostics. Qwen qualification can proceed independently.
+
 ## Release acceptance
 
 - Verify an eligible new account can enroll, finalize its first cap, restart without changing the declaration and renew.
 - Confirm a signed readiness proof and an admitted buyer route. Send one independent paid turn. Verify its captured TOPLOC evidence, DA publication, finalized settlement and actual voucher credit.
-- Confirm eight devices were measured, all eight receive concurrent work through the official worker, and the signed capacity matches that layout. Test renewal and a device failure. The local burst does not establish the worker’s actual dispatch concurrency.
+- Confirm eight devices were measured, all eight participate under the configured DP/TP layout through the official worker, and the signed capacity matches that layout. Test renewal and a device failure. The local burst does not establish the worker’s actual dispatch concurrency.
 
 **Why start here?** Both worker examples match the 8B BF16 and 32B-FP8 roots and policy hashes. The 8B profile avoids FP8 kernel qualification and the [two-route provisioning path](https://github.com/flop-labs/network/blob/main/networks/testnet-model-routes.md). Use the matching model name, slug, root, precision and policy from the worker’s second example for 32B-FP8. DeepSeek V4.1 and Kimi K3.1 each have explicit checkpoint and architecture requirements in both workers. They need their own compatible runner and capture validation.

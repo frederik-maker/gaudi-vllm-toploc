@@ -95,7 +95,7 @@ class FinalNorm:
         self.frames.append(self.frame)
         self.frame = None
 
-    def finish(self, generated):
+    def finish(self, generated, *, as_tensor=False):
         expected = len(generated) if self.evidence else 1
         require(
             generated and self.frame is None and len(self.frames) == expected, "Incomplete capture"
@@ -126,4 +126,5 @@ class FinalNorm:
             )
             require(torch.isfinite(host.float()).all().item(), "Non-finite activation")
             rows.append(host)
-        return torch.cat(rows).float().tolist()
+        result = torch.cat(rows)
+        return result if as_tensor else result.float().tolist()

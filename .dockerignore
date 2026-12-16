@@ -11,3 +11,5 @@
 !models.lock.json
 !replica_pool.py
 !pool_check.py
+!tensor_capture.py
+!native_tp.py

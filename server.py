@@ -1,4 +1,4 @@
-"""Private HTTP adapter with a single bounded admission slot per HPU."""
+"""Private HTTP adapter with a single bounded admission slot per replica."""
 
 import asyncio
 import json
@@ -25,7 +25,11 @@ def create_app(load, key):
             app.state.pending = None
             app.state.failed = False
             app.state.backend = await asyncio.get_running_loop().run_in_executor(pool, load)
-            yield
+            try:
+                yield
+            finally:
+                if close := getattr(app.state.backend, "close", None):
+                    await asyncio.get_running_loop().run_in_executor(pool, close)
 
     app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -128,7 +132,11 @@ if __name__ == "__main__":
     if socket_mode:
         # After Docker has restricted the physical device index, select its
         # corresponding module ID before importing any Habana runtime.
-        os.environ["HABANA_VISIBLE_MODULES"] = os.environ["HLS_MODULE_ID"]
+        if os.environ.get("GAUDI_TP", "1") == "1":
+            os.environ["HABANA_VISIBLE_MODULES"] = os.environ["HLS_MODULE_ID"]
+        else:
+            os.environ.pop("HLS_MODULE_ID", None)
+            os.environ["HABANA_VISIBLE_MODULES"] = os.environ["GAUDI_MODULES"]
     app = app_factory()
     os.environ.pop("INFERENCE_API_KEY", None)
     if socket_mode:

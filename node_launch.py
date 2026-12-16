@@ -1,4 +1,4 @@
-"""Host-only DP=8 launcher. Same read-only checkpoint, one device per container."""
+"""One container per tensor group and one private router per checkpoint."""
 
 import csv
 import json
@@ -24,10 +24,10 @@ def detect():
         root = Path("/sys/bus/pci/devices") / bus
         return tuple((root / k).read_text().strip().lower() for k in ("vendor", "device"))
 
-    return inventory(csv_text, pci)
+    return inventory(csv_text, pci, full=False)
 
 
-def inventory(csv_text, pci):
+def inventory(csv_text, pci, *, full=True):
     result = {}
     indices = set()
     buses = set()
@@ -48,6 +48,8 @@ def inventory(csv_text, pci):
         indices.add(index)
         buses.add(bus)
         result[module] = index
+    if not full:
+        return {int(k): v for k, v in result.items()}
     if len(result) != 8:
         raise ValueError("Need eight unique Gaudi 2 devices")
     return [result[str(module)] for module in range(8)]
@@ -57,9 +59,21 @@ def packet(inputs):
     return (json.dumps(inputs) + "\n").encode()
 
 
-def plan(command, args, row, model_dir, image, payload, devices, folder):
-    if len(devices) != 8 or len(set(devices)) != 8:
-        raise ValueError("Invalid DP=8 mapping")
+def plan(command, args, row, model_dir, image, payload, devices, folder, *, groups=None):
+    groups = groups or [(i,) for i in range(args.cards)]
+    used = [i for group in groups for i in group]
+    if (
+        len(used) != args.cards
+        or len(set(used)) != args.cards
+        or len({devices[i] for i in used}) != args.cards
+        or any(
+            len(group) != args.tp
+            or group[0] % args.tp
+            or tuple(group) != tuple(range(group[0], group[0] + args.tp))
+            for group in groups
+        )
+    ):
+        raise ValueError("Invalid card mapping")
     inputs = json.loads(payload)
     check = args.action == "release-check"
     if check:
@@ -68,8 +82,19 @@ def plan(command, args, row, model_dir, image, payload, devices, folder):
     private = secrets.token_hex(32)
     prefix = "gaudi-" + secrets.token_hex(8)
     engines = []
-    for module, device in enumerate(devices):
-        cmd = command(device, row, model_dir, image)
+    for module, group in enumerate(groups):
+        cmd = command(",".join(devices[i] for i in group), row, model_dir, image)
+        if args.tp == 1:
+            cmd += ["-e", f"HLS_MODULE_ID={group[0]}"]
+        else:
+            cmd += [
+                "-e",
+                "GAUDI_MODULES=" + ",".join(map(str, group)),
+                "-e",
+                "HCCL_SOCKET_IFNAME=lo",
+                "-e",
+                "GLOO_SOCKET_IFNAME=lo",
+            ]
         name = f"{prefix}-{module}"
         cmd.extend(
             [
@@ -82,7 +107,7 @@ def plan(command, args, row, model_dir, image, payload, devices, folder):
                 "--mount",
                 f"type=bind,src={folder / str(module)},dst=/channel",
                 "-e",
-                f"HLS_MODULE_ID={module}",
+                f"GAUDI_TP={args.tp}",
                 "-e",
                 "OMP_NUM_THREADS=2",
                 image,
@@ -109,6 +134,10 @@ def plan(command, args, row, model_dir, image, payload, devices, folder):
         "GAUDI_IMAGE_ID=" + image,
         "-e",
         "HABANA_VISIBLE_DEVICES=none",
+        "-e",
+        f"GAUDI_TP={args.tp}",
+        "-e",
+        f"GAUDI_DP={len(groups)}",
     ]
     if os.getuid() != 0:
         cmd.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
@@ -154,7 +183,8 @@ def stop(entry):
 
 def supervise(engines, router, check, folder):
     processes = {}
-    gateway = router[0]
+    routers = router if isinstance(router, list) else [router]
+    gateways = {spec[0] for spec in routers}
     retries = {name: 0 for name, _, _ in engines}
 
     def shutdown(*_):
@@ -162,13 +192,17 @@ def supervise(engines, router, check, folder):
 
     previous = signal.signal(signal.SIGTERM, shutdown)
     try:
-        for spec in [*engines, router]:
+        for spec in [*engines, *routers]:
             start(spec, processes)
         while True:
-            status = processes[gateway].poll()
-            if status is not None:
-                if status or not check:
+            done = True
+            for gateway in gateways:
+                status = processes[gateway].poll()
+                if status is None:
+                    done = False
+                elif status or not check:
                     raise RuntimeError(f"Router exited ({status})")
+            if done:
                 return
             for i, spec in enumerate(engines):
                 name = spec[0]
@@ -178,7 +212,8 @@ def supervise(engines, router, check, folder):
                     raise RuntimeError(f"Replica {i} exited. Stopping the node.")
                 retries[name] += 1
                 print(f"Restarting replica {i} only, attempt {retries[name]}", flush=True)
-                (folder / str(i) / "engine.sock").unlink(missing_ok=True)
+                channel = folder[i] if isinstance(folder, list) else folder / str(i)
+                (channel / "engine.sock").unlink(missing_ok=True)
                 start(spec, processes)
             time.sleep(0.5)
     finally:
@@ -186,8 +221,9 @@ def supervise(engines, router, check, folder):
         interrupt = signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
             try:
-                if gateway in processes:
-                    stop((gateway, processes.pop(gateway)))
+                fronts = [(g, processes.pop(g)) for g in gateways if g in processes]
+                with ThreadPoolExecutor(8) as pool:
+                    list(pool.map(stop, fronts))
             finally:
                 with ThreadPoolExecutor(8) as pool:
                     list(pool.map(stop, processes.items()))
@@ -196,21 +232,31 @@ def supervise(engines, router, check, folder):
             signal.signal(signal.SIGINT, interrupt)
 
 
-def run_node(command, args, row, model_dir, image, payload, devices):
-    # Short private paths avoid AF_UNIX path limits. Nothing here stores keys.
+def run_routes(command, action, image, hardware, prepared):
+    from types import SimpleNamespace
+
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="gaudi-") as tmp:
-        folder = Path(tmp)
-        for i in range(8):
-            (folder / str(i)).mkdir(mode=0o700)
-        if os.getuid() == 0:
-            # The image runs as non-root UID 10001 by default.
-            for path in [*folder.iterdir(), folder]:
-                os.chown(path, 10001, -1)
-        engines, router = plan(command, args, row, model_dir, image, payload, devices, folder)
-        print("Starting 8 isolated HPU replicas and one router", flush=True)
-        if args.action == "serve":
-            print(
-                f"Worker on host network: OPENAI_BASE_URL=http://127.0.0.1:{args.port}/v1",
-                flush=True,
+        engines, routers, channels = [], [], []
+        for route, row, model_dir, payload, groups in prepared:
+            folder = Path(tmp) / str(route.port)
+            folder.mkdir(mode=0o700)
+            for i in range(len(groups)):
+                channel = folder / str(i)
+                channel.mkdir(mode=0o700)
+                channels.append(channel)
+            if os.getuid() == 0:
+                for path in [*folder.iterdir(), folder]:
+                    os.chown(path, 10001, -1)
+            opts = SimpleNamespace(action=action, port=route.port, cards=route.cards, tp=route.tp)
+            group, front = plan(
+                command, opts, row, model_dir, image, payload, hardware, folder, groups=groups
             )
-        supervise(engines, router, args.action == "release-check", folder)
+            engines.extend(group)
+            routers.append(front)
+            print(row["repo"], f"TP={route.tp} DP={route.dp}", "modules", groups, flush=True)
+            if action == "serve":
+                print(
+                    f"Worker on host network: OPENAI_BASE_URL=http://127.0.0.1:{route.port}/v1",
+                    flush=True,
+                )
+        supervise(engines, routers, action == "release-check", channels)

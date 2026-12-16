@@ -82,7 +82,7 @@ def test_flag_conflicts():
     for argv in [
         ["--cards", "8"],
         ["serve", "--device", "0", "--cards", "8"],
-        ["serve", "--cards", "3"],
+        ["serve", "--cards", "9"],
     ]:
         with pytest.raises(SystemExit):
             launch.options(argv)
@@ -174,12 +174,12 @@ def test_queue_cutoff_and_cancellation():
 
 
 @contextmanager
-def socket_cluster(load, report):
+def socket_cluster(load, report, count=8):
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         servers = []
         threads = []
         try:
-            for i in range(8):
+            for i in range(count):
                 d = Path(tmp) / str(i)
                 d.mkdir()
                 server = uvicorn.Server(
@@ -200,7 +200,7 @@ def socket_cluster(load, report):
                 if time.monotonic() > deadline:
                     raise RuntimeError("Test server startup timeout")
                 time.sleep(0.03)
-            pool = Pool(make_clients(tmp, 8, PRIVATE), report)
+            pool = Pool(make_clients(tmp, count, PRIVATE), report)
             with TestClient(create_router(pool, KEY.encode()), headers=HEADERS) as client:
                 yield client
         finally:

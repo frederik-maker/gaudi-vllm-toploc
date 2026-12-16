@@ -107,7 +107,7 @@ class Backend:
             decode_policy_hash=s.policy_hash,
             serving_profile=s.profile,
             precision="bf16",
-            tensor_parallel_size=1,
+            tensor_parallel_size=getattr(self.engine, "tp", 1),
             expert_parallel=False,
             toploc="final-norm",
             calibration=dict(
@@ -119,34 +119,40 @@ class Backend:
         )
 
     def run(self, ids, params, evidence=False):
-        with FinalNorm(
-            self.engine.model,
-            ids,
-            self.spec.width,
-            evidence=evidence,
-            projection=self.engine.projection,
-        ) as tap:
+        from tensor_capture import TensorCapture
+
+        if getattr(self.engine, "tp", 1) > 1:
+            context = TensorCapture(self.engine, ids, self.spec.width, evidence)
+        else:
+            context = FinalNorm(
+                self.engine.model,
+                ids,
+                self.spec.width,
+                evidence=evidence,
+                projection=self.engine.projection,
+            )
+        with context as tap:
             try:
                 outputs = self.engine.generate(ids, params)
             except CaptureError:
                 raise
             except Exception as error:
                 raise CaptureError("Generation failed") from error
-        require(
-            len(outputs) == 1 and list(outputs[0].prompt_token_ids) == ids,
-            "Native input differs from receipt",
-        )
-        require(len(outputs[0].outputs) == 1, "Expected a single completion")
-        out = outputs[0].outputs[0]
-        tokens = list(out.token_ids)
-        require(
-            0 < len(tokens) <= params["max_tokens"]
-            and all(type(x) is int and 0 <= x < self.spec.vocab for x in tokens),
-            "Invalid completion IDs",
-        )
-        if evidence:
-            calibration.calibration_output(outputs, ids, params["max_tokens"])
-        return out, tap.finish(tokens)
+            require(
+                len(outputs) == 1 and list(outputs[0].prompt_token_ids) == ids,
+                "Native input differs from receipt",
+            )
+            require(len(outputs[0].outputs) == 1, "Expected a single completion")
+            out = outputs[0].outputs[0]
+            tokens = list(out.token_ids)
+            require(
+                0 < len(tokens) <= params["max_tokens"]
+                and all(type(x) is int and 0 <= x < self.spec.vocab for x in tokens),
+                "Invalid completion IDs",
+            )
+            if evidence:
+                calibration.calibration_output(outputs, ids, params["max_tokens"])
+            return out, tap.finish(tokens)
 
     def calibrate(self, body):
         if not self.calibration:

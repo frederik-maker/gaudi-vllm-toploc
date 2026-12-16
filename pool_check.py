@@ -19,12 +19,15 @@ def wait_ready(client, timeout=2400):
         r = client.get("/health")
         if r.status_code == 200:
             health = r.json()
-            require(health["data_parallel_size"] == 8, "Incomplete replica group")
+            require(
+                health["data_parallel_size"] == client.app.state.pool.stats()["replicas"],
+                "Incomplete replica group",
+            )
             return health
         if r.status_code != 503:
             r.raise_for_status()
         sleep(2)
-    raise RuntimeError("Timed out waiting for eight matching backends")
+    raise RuntimeError("Timed out waiting for all matching backends")
 
 
 def burst(client, health):
@@ -51,17 +54,21 @@ def burst(client, health):
 
     before = client.get("/pool").raise_for_status().json()["completed"]
     start = monotonic()
-    with ThreadPoolExecutor(64) as threads:
-        proofs = list(threads.map(send, range(64)))
+    jobs = 8 * len(before)
+    with ThreadPoolExecutor(jobs) as threads:
+        proofs = list(threads.map(send, range(jobs)))
     stats = client.get("/pool").raise_for_status().json()
     counts = [a - b for a, b in zip(stats["completed"], before, strict=True)]
     require(
-        len(counts) == 8 and min(counts) > 0 and sum(counts) == 64 and stats["peak"] == 8,
-        "Burst did not exercise eight simultaneous replicas",
+        len(counts) == len(before)
+        and min(counts) > 0
+        and sum(counts) == jobs
+        and stats["peak"] == len(before),
+        "Burst did not exercise all replicas simultaneously",
     )
     require(all(p == proofs[0] for p in proofs), "Cross-card replay drift")
     return dict(
-        jobs=64, peak=stats["peak"], completed=counts, seconds=round(monotonic() - start, 3)
+        jobs=jobs, peak=stats["peak"], completed=counts, seconds=round(monotonic() - start, 3)
     )
 
 
@@ -87,13 +94,17 @@ def calibration_burst(client):
 
     counts = client.get("/pool").raise_for_status().json()["completed"]
     start = monotonic()
-    with ThreadPoolExecutor(64) as threads:
-        traces = list(threads.map(one, range(64)))
+    jobs = 8 * len(counts)
+    with ThreadPoolExecutor(jobs) as threads:
+        traces = list(threads.map(one, range(jobs)))
     after = client.get("/pool").raise_for_status().json()["completed"]
     diff = [a - b for a, b in zip(after, counts, strict=True)]
-    require(len(diff) == 8 and min(diff) > 0 and sum(diff) == 64, "Calibration skipped a replica")
+    require(
+        len(diff) == len(counts) and min(diff) > 0 and sum(diff) == jobs,
+        "Calibration skipped a replica",
+    )
     require(all(t == traces[0] for t in traces), "Cross-card calibration drift")
-    return dict(jobs=64, completed=diff, seconds=round(monotonic() - start, 3))
+    return dict(jobs=jobs, completed=diff, seconds=round(monotonic() - start, 3))
 
 
 def check_node(app, key, path):
@@ -109,7 +120,7 @@ def check_node(app, key, path):
         require(client.get("/pool").status_code == 401, "Unprotected router")
         client.headers["Authorization"] = "Bearer " + key
         health = wait_ready(client)
-        print("All eight replicas agree on the serving profile.", flush=True)
+        print("All replicas agree on the serving profile.", flush=True)
         result = burst(client, health)
         print("Local burst", json.dumps(result), flush=True)
         evidence = calibration_burst(client)
@@ -126,6 +137,8 @@ def check_node(app, key, path):
                     scope="local release replay",
                     burst=result,
                     model=health["model"],
+                    tp=health["tensor_parallel_size"],
+                    dp=health["data_parallel_size"],
                     root=health["model_hash"],
                     decode_policy_hash=health["decode_policy_hash"],
                     image=health["image"],

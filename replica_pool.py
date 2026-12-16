@@ -1,4 +1,4 @@
-"""One private FLOP backend over independent single-HPU TOPLOC replicas."""
+"""One private backend over independent model replicas or tensor groups."""
 
 import asyncio
 import json
@@ -27,7 +27,7 @@ def expected_identity(inputs):
         "decode_policy_hash": inputs["DECODE_POLICY_HASH"].removeprefix("0x").lower(),
         "serving_profile": json.loads(inputs["DECODE_POLICY"])["serving"],
         "precision": "bf16",
-        "tensor_parallel_size": 1,
+        "tensor_parallel_size": int(os.environ.get("GAUDI_TP", "1")),
         "expert_parallel": False,
         "toploc": "final-norm",
         "image": {"version": "gaudi-experimental", "revision": os.environ["GAUDI_IMAGE_ID"]},
@@ -101,6 +101,7 @@ class Pool:
     def stats(self):
         return {
             "replicas": len(self.clients),
+            "tensor_parallel_size": self.expected.get("tensor_parallel_size", 1),
             "ready": sorted(self.good),
             "busy": sorted(self.busy),
             "waiting": self.waiting,
@@ -253,7 +254,25 @@ if __name__ == "__main__":
     inputs = json.loads(sys.stdin.buffer.readline(2 << 20))
     front = inputs.pop("INFERENCE_API_KEY")
     back = inputs.pop("REPLICA_KEY")
-    pool = Pool(make_clients("/pool", 8, back), expected_identity(inputs))
+    dp = int(os.environ["GAUDI_DP"])
+    tp = int(os.environ["GAUDI_TP"])
+    if tp not in (1, 2, 4, 8) or not 1 <= dp * tp <= 8:
+        raise SystemExit("Invalid model group")
+    if sys.argv[1:] == ["native"]:
+        from native_tp import MODEL
+
+        expected = dict(
+            model=MODEL,
+            ok=True,
+            local_only=True,
+            network_approved=False,
+            runtime="native",
+            tensor_parallel_size=8,
+            data_parallel_size=1,
+        )
+    else:
+        expected = expected_identity(inputs)
+    pool = Pool(make_clients("/pool", dp, back), expected, queue_limit=64 - dp)
     app = create_router(pool, front.encode())
     if sys.argv[1:] == ["check"]:
         from pool_check import check_node

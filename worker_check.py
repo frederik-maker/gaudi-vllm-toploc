@@ -1,6 +1,6 @@
 """Read-only inspection of the two FLOP linux/amd64 public worker releases.
 
-Only fetch the manifest and worker layer. No container runtime, model, node,
+Fetch only manifests, worker layers and the V4.1 execution profile. No container runtime, model, node,
 signer, package install or evaluation of downloaded JavaScript is involved.
 """
 
@@ -51,14 +51,13 @@ def checked(raw, digest):
     return raw
 
 
-def fetch(version):
-    digest = "sha256:" + PINS[version]
-    url = "https://ghcr.io/token?service=ghcr.io&scope=repository:" + REPO + ":pull"
+def layer_bytes(repo, digest, index):
+    url = "https://ghcr.io/token?service=ghcr.io&scope=repository:" + repo + ":pull"
     with http.urlopen(url, timeout=30) as r:
         token = json.loads(r.read(65536))["token"]
 
     def pull(kind, sha, limit):
-        req = http.Request("https://ghcr.io/v2/" + REPO + "/" + kind + "/" + sha)
+        req = http.Request("https://ghcr.io/v2/" + repo + "/" + kind + "/" + sha)
         req.add_header(
             "Accept",
             "application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json",
@@ -70,10 +69,14 @@ def fetch(version):
             raise ValueError("Worker artifact exceeds expected size")
         return checked(data, sha)
 
-    layer = json.loads(pull("manifests", digest, 1 << 20))["layers"][6]
+    layer = json.loads(pull("manifests", digest, 1 << 20))["layers"][index]
     if not 0 < layer["size"] <= 6 << 20:
         raise ValueError("Unexpected worker layer")
-    data = pull("blobs", layer["digest"], layer["size"])
+    return pull("blobs", layer["digest"], layer["size"])
+
+
+def fetch(version):
+    data = layer_bytes(REPO, "sha256:" + PINS[version], 6)
     out = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
         for name in [*ANCHORS, EXAMPLE]:
@@ -119,11 +122,44 @@ def inspect_release(files):
     return {"example_pin_matches": models, "byte_offsets": offsets}
 
 
+def deepseek_profile():
+    from native_tp import CONFIG, MODEL, REVISION
+    from runtime import LOCK
+    from runtime import REPO as backend_repo
+
+    layer = layer_bytes(backend_repo, LOCK["manifest"], 47)
+    path = "opt/flop-toploc/deepseek-v41-execution-profile.json"
+    sha = "sha256:3593a4c9fa62fb29fa04e8de25e7622d87f5b36ab42922eb937e0c0215bbcc2a"
+    with tarfile.open(fileobj=io.BytesIO(layer), mode="r:gz") as archive:
+        item = archive.getmember(path)
+        if not item.isfile() or item.size > 65536:
+            raise ValueError("Unexpected execution profile")
+        profile = json.loads(checked(archive.extractfile(item).read(), sha))
+    if profile["publisher"] != dict(repo=MODEL, revision=REVISION, config_sha256=CONFIG):
+        raise ValueError("DeepSeek publisher mismatch")
+    engine = profile["engine"]
+    return dict(
+        manifest=LOCK["manifest"],
+        profile_sha256=sha,
+        model=MODEL,
+        engine=engine["name"],
+        version=engine["version"],
+        commit=engine["commit"],
+        parallel=engine["parallel"],
+        native_matches_required_engine=False,
+    )
+
+
 def audit():
     report = {}
     for version, pin in PINS.items():
         report[version] = {"linux_amd64": "sha256:" + pin, **inspect_release(fetch(version))}
-    return {"scope": "static inspection only", "paid_serving_verified": False, "releases": report}
+    return {
+        "scope": "static inspection only",
+        "paid_serving_verified": False,
+        "releases": report,
+        "deepseek_v41": deepseek_profile(),
+    }
 
 
 if __name__ == "__main__":

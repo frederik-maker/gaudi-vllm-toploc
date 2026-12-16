@@ -77,6 +77,17 @@ def fetch(row, name, staging):
 
 def cached(row, cache):
     verify_entry(row)
+    return snapshot(row, cache)
+
+
+def snapshot(row, cache, *, reserve=0):
+    """Publish only a previously verified flat lock with a safe cache key."""
+    import re
+
+    if not re.fullmatch("[0-9a-f]{40}", row["revision"]) or any(
+        not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]*", n) for n in row["files"]
+    ):
+        raise ValueError("Unexpected snapshot path")
     cache = Path(cache)
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     key = row["revision"]
@@ -107,8 +118,10 @@ def cached(row, cache):
             )
             for n in names
         )
-        if shutil.disk_usage(cache).free < needed:
-            raise ValueError(f"Model cache needs another {needed / 1e9:.1f} GB of free space")
+        if needed and shutil.disk_usage(cache).free < needed + reserve:
+            raise ValueError(
+                f"Model cache needs at least {(needed + reserve) / 1e9:.1f} GB of free space"
+            )
         with ThreadPoolExecutor(3) as pool:
             list(pool.map(lambda n: fetch(row, n, stage), names))
         if {f.name for f in stage.iterdir()} != set(names):

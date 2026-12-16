@@ -1,5 +1,33 @@
 # What was tested
 
+## Eight-way tensor split on CPU
+
+[The distributed test](tests/qwen_shards.py) used the real Qwen3-0.6B checkpoint. Eight Gloo processes divided query, key, value, output, MLP and vocabulary projection weights across all 28 layers. Each process ran the same rank hooks used by the vLLM extension. A separate unsplit pass computed the reference. The test uses FP32 compute and a BF16 final projection boundary.
+
+| Check | Recorded result |
+| --- | --- |
+| First greedy token ID | 358 on both paths |
+| Captured rows | 4 per rank, all eight digests equal |
+| Repeat prefill | Same SHA-256 on both runs |
+| Activation SHA-256 | `f7d0381b41fa333cbc3fa5b39fb9a3aaae4f7e79309ee3a6b390b2f78d1e4582` |
+
+From the repo root, with the CPU test dependencies installed, run
+
+~~~sh
+PYTHONPATH=. OMP_NUM_THREADS=1 python -m torch.distributed.run --nnodes=1 \
+  --nproc-per-node=8 --master-addr=127.0.0.1 --master-port=29561 \
+  tests/qwen_shards.py /path/to/Qwen3-0.6B
+~~~
+
+The test compares tokens and minimum per-row cosine similarity against 0.999. The recorded digest can vary by CPU and library version. The independent eager test exercises sharding and capture. HCCL, vLLM worker injection and full HPU replay still require hardware.
+
+## Multi-model and native checks
+
+- Two simultaneous local routers with separate Unix socket trees served five overlapping requests using test backends. All five returned their assigned model and request ID.
+- Rank tests rejected stale IDs, missing or duplicate ranks, extra activation payloads, nonfinite values, malformed lengths and conflicting digests.
+- The installed external DeepSeek engine ran a miniature model across eight CPU processes. The HTTP calibration path returned seven activation rows for five input and three output tokens. Repeated evidence roots matched. The external engine is required to reproduce that run. The full 501.4 GB checkpoint was neither fetched nor run.
+- The worker audit independently verified the V4.1 execution profile and reported vLLM 0.31.0. The local native engine does not meet that pin.
+
 ## Real checkpoint, CPU
 
 A local Qwen3-0.6B checkpoint ran with PyTorch 2.11.0 and Transformers 5.14.1 in BF16. The test adapter used a greedy loop and the model's language head. It used the same final-norm hook, binding checks, HTTP handlers and FLOP evidence code as the HPU target. The HPU path uses the vLLM logits processor instead of the Transformers language head.

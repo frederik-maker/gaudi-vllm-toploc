@@ -1,10 +1,11 @@
-"""vLLM v1 single-HPU engine. Import this entry point before importing torch."""
+"""vLLM v1 engine for one group of 1, 2, 4 or 8 HPUs. Import this entry point before importing torch."""
 
 import os
 
 os.environ.update(
     PT_HPU_LAZY_MODE="0",
     VLLM_ENABLE_V1_MULTIPROCESSING="0",
+    VLLM_WORKER_MULTIPROC_METHOD="spawn",
     VLLM_NO_USAGE_STATS="1",
     HF_HUB_OFFLINE="1",
     TOKENIZERS_PARALLELISM="false",
@@ -38,11 +39,22 @@ class GaudiEngine:
         import habana_frameworks.torch.core  # noqa: F401
         import torch
         from vllm import LLM
-        from vllm_gaudi.v1.worker.hpu_model_runner import HPUModelRunner
 
-        check(torch.hpu.is_available() and torch.hpu.device_count() == 1, "Expose exactly one HPU")
-        device = torch.hpu.get_device_name(0)
-        check("GAUDI2" in device.upper().replace(" ", ""), "This profile targets Gaudi 2")
+        from tensor_capture import validate_runner
+
+        self.tp = int(os.getenv("GAUDI_TP", "1"))
+        check(self.tp in (1, 2, 4, 8), "Invalid TP size")
+        # The parent must not acquire a device before vLLM spawns the HCCL ranks.
+        if self.tp == 1:
+            check(
+                torch.hpu.is_available() and torch.hpu.device_count() == 1, "Expose exactly one HPU"
+            )
+            device = torch.hpu.get_device_name(0)
+            check("GAUDI2" in device.upper().replace(" ", ""), "This profile targets Gaudi 2")
+        else:
+            device = "Gaudi 2"
+            modules = os.environ["HABANA_VISIBLE_MODULES"].split(",")
+            check(len(set(modules)) == len(modules) == self.tp, "Wrong module list")
         check(not calibration.logits_plugins(), "Logits processor plugins are unsupported")
         window = spec.profile["max_model_len"]
         self.llm = LLM(
@@ -52,9 +64,11 @@ class GaudiEngine:
             load_format="safetensors",
             dtype="bfloat16",
             quantization=weight_format,
-            tensor_parallel_size=1,
+            tensor_parallel_size=self.tp,
             pipeline_parallel_size=1,
-            distributed_executor_backend="uni",
+            distributed_executor_backend="mp" if self.tp > 1 else "uni",
+            enable_expert_parallel=False,
+            **({"worker_extension_cls": "tensor_capture.RankHooks"} if self.tp > 1 else {}),
             enable_prefix_caching=False,
             enable_chunked_prefill=False,
             enforce_eager=True,
@@ -64,29 +78,15 @@ class GaudiEngine:
             max_num_batched_tokens=window,
             disable_log_stats=True,
         )
-        core = self.llm.llm_engine.engine_core.engine_core
-        runner = core.model_executor.driver_worker.worker.model_runner
-        require(isinstance(runner, HPUModelRunner), "Wrong worker")
-        cfg = runner.vllm_config
-        require(
-            not cfg.cache_config.enable_prefix_caching
-            and not cfg.scheduler_config.async_scheduling
-            and cfg.scheduler_config.max_num_seqs == 1
-            and cfg.speculative_config is None
-            and cfg.model_config.enforce_eager
-            and cfg.parallel_config.world_size == 1,
-            "Unexpected scheduling or cache settings",
-        )
-        self.model = runner.get_model()
-        weight = self.model.model.norm.weight
-        require(
-            type(self.model).__name__ == architecture
-            and cfg.model_config.quantization == weight_format
-            and weight.device.type == "hpu"
-            and tuple(weight.shape) == (spec.width,)
-            and weight.dtype == torch.bfloat16,
-            "Wrong final norm",
-        )
+        signature = (width, architecture, weight_format, self.tp)
+        if self.tp > 1:
+            ranks = self.llm.collective_rpc("gaudi_capture_init", timeout=120, args=signature)
+            require(sorted(ranks) == list(range(self.tp)), "Wrong TP group")
+        else:
+            core = self.llm.llm_engine.engine_core.engine_core
+            self.model = validate_runner(
+                core.model_executor.driver_worker.worker.model_runner, *signature
+            )
         self.tokenizer = self.llm.get_tokenizer()
         self.report = dict(
             device=device,
