@@ -1,34 +1,22 @@
 # syntax=docker/dockerfile:1
-# Source pins correspond to Intel's v0.26.0 release for the 1.24.1 driver stack.
-ARG GAUDI_BASE=vault.habana.ai/gaudi-docker/1.24.1/ubuntu24.04/habanalabs/pytorch-installer-2.11.0:latest
+# Intel 1.24.1-482, vLLM 0.26.0, ptupstream 2.11.0, Ubuntu 24.04, linux/amd64.
 FROM python:3.12-slim AS codec
 WORKDIR /codec
 COPY runtime.py runtime.lock.json ./
-RUN python runtime.py
+RUN python runtime.py && chmod -R a+rX /codec
 
-FROM ${GAUDI_BASE}
-SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
-ARG CORE=568afb3a13806beb53bb2e6bd518269357b237c0
-ARG PLUGIN=b059f9c95d6a07f19eb00aa06d1ec8b87b296437
-ENV OMPI_MCA_btl_vader_single_copy_mechanism=none PT_HPU_LAZY_MODE=0 \
-    VLLM_ENABLE_V1_MULTIPROCESSING=0 VLLM_NO_USAGE_STATS=1 PIP_NO_CACHE_DIR=1 \
-    PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
-WORKDIR /build
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/* && \
-    git clone --depth 1 --branch v0.26.0 https://github.com/vllm-project/vllm.git core && \
-    git clone --depth 1 --branch v0.26.0 https://github.com/vllm-project/vllm-gaudi.git plugin && \
-    test "$(git -C core rev-parse HEAD)" = "$CORE" && test "$(git -C plugin rev-parse HEAD)" = "$PLUGIN" && \
-    cd core && sed '/^torch/d' requirements/build/cuda.txt >/tmp/build.txt && \
-    python3 -m pip install -r /tmp/build.txt && \
-    VLLM_TARGET_DEVICE=empty python3 -m pip install --no-build-isolation . 'transformers==5.14.1' 'fastapi==0.135.3' && \
-    cd ../plugin && VLLM_TARGET_DEVICE=hpu python3 -m pip install --no-build-isolation . && \
-    python3 -m pip install --no-deps --extra-index-url https://download.pytorch.org/whl/cpu 'torchaudio==2.11.0' && \
-    python3 -m pip install 'httpx==0.29.0' 'jinja2==3.1.6' 'uvicorn==0.58.0' && \
-    cd / && rm -rf /build && useradd --create-home --uid 10001 inference
+FROM intel/gaudi-vllm:1.24.1-482-vllm-0.26.0-ptupstream-2.11.0-ubuntu24.04@sha256:510cbfa7fd849d0eb0e99b8adecd7626893c02da237b9042321d05352a32d5fe
+USER root
 WORKDIR /opt/gaudi
+ENV OMPI_MCA_btl_vader_single_copy_mechanism=none PT_HPU_LAZY_MODE=0 \
+    VLLM_ENABLE_V1_MULTIPROCESSING=0 VLLM_NO_USAGE_STATS=1 VLLM_HOST_IP=127.0.0.1 PIP_NO_CACHE_DIR=1 \
+    PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+RUN python3 -m pip install 'transformers==5.14.1' 'fastapi==0.135.3' 'httpx==0.29.0' 'jinja2==3.1.6' 'uvicorn==0.58.0' && \
+    python3 -c 'from importlib.metadata import version as v; assert v("vllm") in ("0.26.0","0.26.0+empty") and v("vllm-gaudi").split("+")[0]=="0.26.0" and v("torch").split("+")[0]=="2.11.0", "unexpected Intel runtime"' && \
+    mkdir -p /tmp/gaudi-home && chmod 1777 /tmp/gaudi-home
 COPY --from=codec /codec/ ./
-COPY backend.py capture.py hpu.py server.py qualify.py replay.py ./
-ENV HOME=/home/inference HF_HUB_OFFLINE=1 MODEL_DIR=/model MODEL_NAME=Qwen/Qwen3-8B
+COPY --chmod=644 backend.py capture.py catalog.py models.lock.json hpu.py server.py qualify.py replay.py ./
+ENV HOME=/tmp/gaudi-home HABANA_LOGS=/tmp/gaudi-home/logs HF_HUB_OFFLINE=1 MODEL_DIR=/model MODEL_NAME=Qwen/Qwen3-8B
 USER 10001
 RUN python3 -c 'import runtime; runtime.verify(runtime.ROOT)'
 ENTRYPOINT ["python3"]

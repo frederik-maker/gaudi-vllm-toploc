@@ -7,3 +7,5 @@
 !runtime.lock.json
 !qualify.py
 !replay.py
+!catalog.py
+!models.lock.json

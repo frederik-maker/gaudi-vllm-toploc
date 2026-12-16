@@ -16,12 +16,30 @@ def digest(data):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
-def local_spec(path, name):
-    from flop_model_artifact import pack
+def local_spec(path, name, expected_root=None):
+    # Activation verifies the upstream modules before any direct imports.
+    import runtime
 
-    from backend import Spec, decode_policy, serving_profile
+    runtime.activate()
+    from flop_model_artifact import collect_files, content_root
+    from flop_model_artifact.members import missing_members
 
-    root = pack(path).content_root
+    import backend
+    from catalog import validate_config
+
+    # Compute the canonical content identity once. The upstream replay checker
+    # independently re-packs the files. Live serving always uses Spec.measure().
+    if any(p.is_symlink() for p in path.rglob("*")):
+        raise ValueError("Use a materialized checkpoint")
+    files = collect_files(path)
+    if missing_members(e.path for e in files):
+        raise ValueError("Incomplete checkpoint")
+    root = content_root(files)
+    if expected_root and backend.hex32(expected_root) != root:
+        raise ValueError("Model root differs from the locked download")
+    config = json.loads((path / "config.json").read_text())
+    validate_config(name, config)
+    serving_profile = backend.serving_profile
     # Only an offline test policy. Never exported for use in a miner.
     policy = {
         "class": "TextGeneration",
@@ -35,10 +53,22 @@ def local_spec(path, name):
             seed=0,
         ),
     }
-    policy = serving_profile.bind_serving_profile(
-        path, root, policy, max_model_len=1536, max_output_tokens=16
+    profile = serving_profile.derive_serving_profile(path, max_model_len=1536, max_output_tokens=16)
+    policy.update(
+        tokenizer_hash="0x" + next(f.sha256 for f in files if f.path == "tokenizer.json"),
+        serving=profile,
+        class_policy_hash=serving_profile.serving_class_hash(root, profile),
     )
-    return Spec.measure(path, name, root, policy, decode_policy.decode_policy_hash(policy))
+    serving_profile.verify_serving_policy(policy, root, path)
+    return backend.Spec(
+        path,
+        name,
+        root,
+        policy,
+        backend.decode_policy.decode_policy_hash(policy),
+        config["hidden_size"],
+        config["vocab_size"],
+    )
 
 
 def body(h, raw, structured=False, producer="topk"):
@@ -61,7 +91,7 @@ def body(h, raw, structured=False, producer="topk"):
     )
 
 
-def exercise(load, *, full_replay=True):
+def exercise(load, *, full_replay=True, interactive=False):
     from backend import calibration, chat_codec
     from capture import require
 
@@ -126,7 +156,7 @@ def exercise(load, *, full_replay=True):
             from replay import validate
 
             validate(client, health, client.app.state.backend.spec.path)
-        return dict(
+        report = dict(
             upstream_capture="pass" if full_replay else "not run",
             profile=health["qualification"],
             model=health["model"],
@@ -142,6 +172,34 @@ def exercise(load, *, full_replay=True):
             evidence_root=root,
         )
 
+        print(
+            "PASS |",
+            health["model"],
+            "| cold replay, TOPK, DIFR and seven evidence rows |",
+            "full capture checker passed" if full_replay else "short test",
+        )
+        print("Model completion:", a["choices"][0]["message"]["content"].strip())
+        print(json.dumps(report, sort_keys=True))
+        if interactive:
+            print("Try a sentence to complete. Press Enter on an empty line to leave.")
+            while True:
+                try:
+                    text = input("Prompt > ")
+                except EOFError:
+                    break
+                if not text.strip():
+                    break
+                payload = body(health, text)
+                payload["max_tokens"] = health["serving_profile"]["max_output_tokens"]
+                response = client.post(path, json=payload)
+                if response.status_code == 400:
+                    print("Prompt rejected. Try a shorter prompt.")
+                    continue
+                result = response.raise_for_status().json()
+                print(json.dumps(result["choices"][0]["message"]["content"], ensure_ascii=True))
+                print("TOPLOC", result["toploc"]["lanes"])
+        return report
+
 
 if __name__ == "__main__":
     from hpu import Backend, GaudiEngine
@@ -150,7 +208,8 @@ if __name__ == "__main__":
         spec = local_spec(
             Path(os.environ.get("MODEL_DIR", "/model")),
             os.environ.get("MODEL_NAME", "Qwen/Qwen3-8B"),
+            os.environ.get("EXPECTED_CONTENT_ROOT"),
         )
         return Backend(spec, GaudiEngine(spec), True)
 
-    print(json.dumps(exercise(load), sort_keys=True))
+    exercise(load, interactive=os.getenv("INTERACTIVE") == "1")

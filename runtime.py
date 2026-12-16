@@ -34,7 +34,8 @@ def verify(root):
 def activate():
     verify(ROOT)
     sys.dont_write_bytecode = True
-    sys.path.insert(0, str(ROOT))
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
 
 
 def fetch():

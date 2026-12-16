@@ -7,6 +7,7 @@ from pathlib import Path
 
 import runtime
 from capture import CaptureError, FinalNorm, require
+from catalog import validate_config
 
 runtime.activate()
 import calibration
@@ -65,12 +66,7 @@ class Spec:
             "Unsupported sampling policy",
         )
         config = json.loads((path / "config.json").read_text())
-        check(
-            config.get("model_type") == "qwen3"
-            and config.get("architectures") == ["Qwen3ForCausalLM"]
-            and not config.get("quantization_config"),
-            "Expected a dense unquantized Qwen3 checkpoint",
-        )
+        validate_config(name, config)
         check(
             not any(f.is_symlink() for f in path.rglob("*")),
             "Use a materialized read-only checkpoint",

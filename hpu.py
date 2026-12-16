@@ -17,20 +17,15 @@ from pathlib import Path
 
 from backend import Backend, Spec, calibration, chat_codec, check
 from capture import require
-
-
-def check_model(spec):
-    check(
-        (spec.width, spec.name.lower()) in {(4096, "qwen/qwen3-8b"), (5120, "qwen/qwen3-14b")},
-        "Expected Qwen3-8B or 14B",
-    )
+from catalog import engine_signature, select
 
 
 class GaudiEngine:
     projection = None
 
     def __init__(self, spec):
-        check_model(spec)
+        architecture, width, weight_format = engine_signature(select(spec.name))
+        check(spec.width == width, "Unexpected hidden width")
         self.owner = threading.get_ident()
         versions = {p: version(p) for p in ("vllm", "vllm-gaudi", "transformers", "torch")}
         check(
@@ -56,6 +51,7 @@ class GaudiEngine:
             trust_remote_code=False,
             load_format="safetensors",
             dtype="bfloat16",
+            quantization=weight_format,
             tensor_parallel_size=1,
             pipeline_parallel_size=1,
             distributed_executor_backend="uni",
@@ -84,7 +80,8 @@ class GaudiEngine:
         self.model = runner.get_model()
         weight = self.model.model.norm.weight
         require(
-            type(self.model).__name__ == "Qwen3ForCausalLM"
+            type(self.model).__name__ == architecture
+            and cfg.model_config.quantization == weight_format
             and weight.device.type == "hpu"
             and tuple(weight.shape) == (spec.width,)
             and weight.dtype == torch.bfloat16,
@@ -92,7 +89,11 @@ class GaudiEngine:
         )
         self.tokenizer = self.llm.get_tokenizer()
         self.report = dict(
-            device=device, versions=versions, codec_version_match=chat_codec.runtime_pinned()
+            device=device,
+            versions=versions,
+            architecture=architecture,
+            weights=weight_format or "bf16",
+            codec_version_match=chat_codec.runtime_pinned(),
         )
 
     def generate(self, ids, params):

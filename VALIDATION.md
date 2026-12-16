@@ -13,8 +13,8 @@ The values below describe the short CPU fixture. Hardware, kernels or a differen
 ~~~json
 {
   "model": "Qwen/Qwen3-0.6B",
-  "model_root": "2a322e8c734faf5cf671f8e2ee5e669dea645a99fbd124b32b359c7aca69a273",
-  "local_policy_hash": "4e0e7f2cdb196f69848724ff1c3f9e278503ed6b601d9df2c300507435339ba7",
+  "model_root": "30fdf46c80228c15530e900d1773d059d244ecb238a883bec4430247306b86f0",
+  "local_policy_hash": "c8e6081b0b1ac0a6865b8c95b329d123c66c248fae2c6fd226b7092699ac19a9",
   "prefill": [
     5,
     1024
@@ -62,7 +62,41 @@ The full CPU run passed the published validate_capture.py checks with the HTTP t
 | Wrong prompt hash | Rejected |
 | Separate tokenizer load and replay | Identical render hashes |
 
-After cleanup, the short CPU suite passed 18 tests. The two runs matched on all fixture values above. Starlette emitted a deprecation warning about the HTTPX test transport. These checks do not run a live chain validator.
+The short CPU suite passed 35 tests. The two runs matched on all fixture values above. Starlette emitted a deprecation warning about the HTTPX test transport. These checks do not run a live chain validator.
+
+## Model headers and launcher
+
+All 59 safetensors shards were checked by range requests against the locked revisions. The shard headers agreed with the file lengths and model indices. The model's final normalization weight was BF16 in every case, including the FP8 checkpoint. This only verifies the saved tensor layout. The live hook separately checks the activation dtype and the row presented to the logits processor.
+
+| Model | Tensors | Final norm width |
+| --- | ---: | ---: |
+| 0.6B | 311 | 1,024 |
+| 1.7B | 311 | 2,048 |
+| 4B | 398 | 2,560 |
+| 8B | 399 | 4,096 |
+| 14B | 443 | 5,120 |
+| 30B-A3B | 18,867 | 2,048 |
+| 32B | 707 | 5,120 |
+| 32B-FP8 | 1,155 | 5,120 |
+
+The launcher verified a complete cached 0.6B snapshot, using a preexisting weight file and downloading the metadata. It reproduced both published content roots for 8B and 32B-FP8 from the per-file digests. The Linux build, public registry policy download, Docker invocation and hardware paths were checked through metadata, source inspection or simulated responses only. The Intel image manifest and configuration were fetched and their digests verified.
+
+## Model headers and launcher
+
+All 59 safetensors shards were checked by range requests against the locked revisions. The shard headers agreed with the file lengths and model indices. The model's final normalization weight was BF16 in every case, including the FP8 checkpoint. This only verifies the saved tensor layout. The live hook separately checks the activation dtype and the row presented to the logits processor.
+
+| Model | Tensors | Final norm width |
+| --- | ---: | ---: |
+| 0.6B | 311 | 1,024 |
+| 1.7B | 311 | 2,048 |
+| 4B | 398 | 2,560 |
+| 8B | 399 | 4,096 |
+| 14B | 443 | 5,120 |
+| 30B-A3B | 18,867 | 2,048 |
+| 32B | 707 | 5,120 |
+| 32B-FP8 | 1,155 | 5,120 |
+
+The launcher verified a complete cached 0.6B snapshot, using a preexisting weight file and downloading the metadata. It reproduced both published content roots for 8B and 32B-FP8 from the per-file digests. The Linux build, public registry policy download, Docker invocation and hardware paths were checked through metadata, source inspection or simulated responses only. The Intel image manifest and configuration were fetched and their digests verified.
 
 ## Failure tests
 
@@ -70,6 +104,6 @@ Synthetic tensors use flat and batched shapes, an extra residual, padded rows an
 
 ## Still unverified
 
-The Linux image build, device allocation, HPU hooks, 8B and 14B inference, cross-hardware replay tolerance, signed worker interoperability, validator acceptance and paid settlement all need independent tests. No accelerator throughput or reward claim follows from the CPU results.
+The Linux image build, live profile retrieval, device allocation, HPU hooks, inference on every HPU candidate, cross-hardware replay tolerance, signed worker interoperability, validator acceptance and paid settlement all need independent tests. No accelerator throughput or reward claim follows from the CPU results.
 
 For a hardware report, retain the image digest, model root, driver and package versions, the final qualification JSON, and the first failing check if any. Exclude host identifiers, tokens and private request data.

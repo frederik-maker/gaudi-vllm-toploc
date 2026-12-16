@@ -102,3 +102,26 @@ def app_factory():
         else os.environ["INFERENCE_API_KEY"].encode()
     )
     return create_app(load, key)
+
+
+if __name__ == "__main__":
+    # Only the four inference inputs and calibration flag are passed from the host.
+    # Keep credentials out of image metadata, Docker arguments and bind mounts.
+    import sys
+
+    import uvicorn
+
+    inputs = json.loads(sys.stdin.buffer.readline(1024 * 1024))
+    if set(inputs) != {
+        "MODEL_HASH",
+        "DECODE_POLICY",
+        "DECODE_POLICY_HASH",
+        "INFERENCE_API_KEY",
+        "CALIBRATION_ENABLED",
+    } or any(not isinstance(v, str) for v in inputs.values()):
+        raise SystemExit("Bad inference configuration")
+    os.environ.update(inputs)
+    del inputs
+    app = app_factory()
+    os.environ.pop("INFERENCE_API_KEY", None)
+    uvicorn.run(app, host="0.0.0.0", port=8000, access_log=False)

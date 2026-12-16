@@ -1,0 +1,163 @@
+"""One-host launcher. Requires only Python 3.10+, Docker, and an installed Gaudi stack."""
+
+import argparse
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+from catalog import DEFAULT, MODELS, select, validate_config, verify_entry
+from profiles import serving_inputs
+from weights import cached
+
+BASE = Path(__file__).resolve().parent
+
+
+def options(argv):
+    parser = argparse.ArgumentParser(
+        prog="./gaudi",
+        description="Run a single Gaudi 2 TOPLOC candidate. Default: test and try an interactive completion.",
+    )
+    parser.add_argument(
+        "action", nargs="?", choices=["demo", "check", "serve", "list", "plan"], default="demo"
+    )
+    parser.add_argument(
+        "--model", help="8b (default), 14b, 32b-fp8, or another model from ./gaudi list"
+    )
+    parser.add_argument("--device", default="0", help="Physical HPU index, default 0")
+    parser.add_argument(
+        "--model-dir",
+        type=Path,
+        help="Existing materialized, read-only snapshot. Disables downloading.",
+    )
+    parser.add_argument(
+        "--cache",
+        type=Path,
+        default=Path(os.getenv("XDG_CACHE_HOME", Path.home() / ".cache")) / "gaudi-toploc",
+    )
+    parser.add_argument("--port", type=int, default=8000, help="Loopback port for serve")
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"0|[1-9][0-9]?", args.device) or not 1024 <= args.port <= 65535:
+        parser.error("Expected one numeric device ID and an unprivileged TCP port")
+    if args.action == "serve":
+        if not args.model_dir and os.getenv("MODEL_DIR"):
+            args.model_dir = Path(os.environ["MODEL_DIR"])
+        args.model = args.model or os.getenv("MODEL_NAME")
+    args.model = args.model or DEFAULT
+    return args
+
+
+def description(key, row):
+    size = sum(m["size"] for m in row["files"].values()) / 1e9
+    return f"{key:10} {row['repo']:24} {size:5.1f} GB"
+
+
+def preflight():
+    if platform.system() != "Linux" or platform.machine() != "x86_64":
+        raise ValueError("Run on the x86-64 Linux Gaudi host. Use ./gaudi plan to inspect offline.")
+    info = json.loads(
+        subprocess.check_output(["docker", "info", "--format", "{{json .Runtimes}}"], timeout=20)
+    )
+    if "habana" not in info:
+        raise ValueError(
+            "Docker cannot see the habana runtime. Install the Intel driver and container runtime first."
+        )
+
+
+def build():
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as tmp:
+        iid = Path(tmp) / "image"
+        subprocess.run(["docker", "build", "--iidfile", str(iid), str(BASE)], check=True)
+        digest = iid.read_text().strip()
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", digest):
+            raise ValueError("Missing Docker image digest")
+        return digest
+
+
+def command(args, row, model_dir, image, interactive):
+    path = model_dir.resolve()
+    if "," in str(path):
+        raise ValueError("Choose a model directory without commas")
+    cmd = [
+        "docker",
+        "run",
+        "--rm",
+        "--runtime=habana",
+        "--shm-size=8g",
+        "--mount",
+        f"type=bind,src={path},dst=/model,readonly",
+        "-e",
+        f"HABANA_VISIBLE_DEVICES={args.device}",
+        "-e",
+        "MODEL_NAME=" + row["repo"],
+    ]
+    if os.getuid() != 0:
+        cmd.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
+    for gid in sorted(
+        {p.stat().st_gid for p in Path("/dev/accel").glob("accel*") if p.is_char_device()}
+    ):
+        cmd.extend(["--group-add", str(gid)])
+    if args.action == "serve":
+        return cmd + ["-i", "-p", f"127.0.0.1:{args.port}:8000", image, "server.py"]
+    if not args.model_dir:
+        cmd += ["-e", "EXPECTED_CONTENT_ROOT=" + row["content_root"]]
+    if interactive:
+        cmd += ["-it", "-e", "INTERACTIVE=1"]
+    return cmd + ["--network", "none", image, "qualify.py"]
+
+
+def main(argv=None):
+    args = options(argv)
+    if args.action == "list":
+        for key, row in MODELS.items():
+            print(description(key, row))
+        return
+    row = select(args.model)
+    verify_entry(row)
+    print(description("Selected", row), flush=True)
+    if args.action == "plan":
+        print("Revision", row["revision"], "\nPinned download root", row["content_root"])
+        print("HPU", args.device, "|", args.model_dir or args.cache / row["revision"])
+        return
+    if args.model_dir:
+        validate_config(row["repo"], json.loads((args.model_dir / "config.json").read_text()))
+    preflight()
+    secret = (
+        serving_inputs(row, args.model_dir, cache=args.cache, port=args.port)
+        if args.action == "serve"
+        else None
+    )
+    print(
+        "Preparing Intel runtime and checkpoint. The first run downloads uncached files.",
+        flush=True,
+    )
+    with ThreadPoolExecutor(1) as pool:
+        image = pool.submit(build)
+        model_dir = args.model_dir or cached(row, args.cache)
+        cmd = command(
+            args,
+            row,
+            model_dir,
+            image.result(),
+            args.action == "demo" and sys.stdin.isatty() and sys.stdout.isatty(),
+        )
+    print("Starting", args.action, "on HPU", args.device, flush=True)
+    if secret:
+        print(f"Backend address once ready: http://127.0.0.1:{args.port}", flush=True)
+    subprocess.run(cmd, input=secret, check=True)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
+        print("Stopped:", error, file=sys.stderr)
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)
