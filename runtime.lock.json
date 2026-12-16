@@ -1,0 +1,44 @@
+{
+  "image": "ghcr.io/flop-labs/flop-core/miner-vllm-toploc",
+  "tag": "v0.1.716",
+  "manifest": "sha256:59001ca835abdbc68e8add8b851bbeaa3330f07b6b308ec18be64636b9726933",
+  "layers": [
+    {
+      "index": 43,
+      "digest": "sha256:193042394e9d6213448e791c0b4ae432401d9a5e305c22c06cb82fee6cb2a005",
+      "files": {
+        "lane_producer.py": "8e8bfadbaef39a82b90f43a3072e4d2890ac93fbc38466ec0902200d63b1090a"
+      }
+    },
+    {
+      "index": 45,
+      "digest": "sha256:bd500fbde27b5276777e9b1aa9898cf5fc6096642e3751e5fce49fc325a62c22",
+      "files": {
+        "calibration.py": "25271660d2a8ebe26718a8819096f6d55f4abc04470cf680300df33f65012c0d",
+        "chat_codec.py": "7612a329efa05035163ea4e935784c38f5a878d3c0ead6058c2e707ba29fdbba",
+        "decode_policy.py": "ffe2b9c9cb8432e7f1e67c1e5baacdf75e44b5c9eb3e01341ff90cd7a33414c4",
+        "flatten.py": "7808d116c609552cf272f080784b1075da266c164cd08dbbe772877fea14c550",
+        "serving_profile.py": "7dc929c2104c0ec59d83602a96048e6db0b551505b6797c9888eec2ca495aa4a"
+      }
+    },
+    {
+      "index": 48,
+      "digest": "sha256:a80eed57170c99b1982ac996f87e7222ad917238e709cd38162b48d50d58b32b",
+      "files": {
+        "validate_capture.py": "81b04b0944e1f16fb35a581d434ee87896eceda9abc2dec591cf1538a8223573"
+      }
+    },
+    {
+      "index": 49,
+      "digest": "sha256:34ba8d7f45198eca2a866e29f146ccbbfd46805aa7232ad0373d99b9aa19ec66",
+      "files": {
+        "flop_model_artifact/__init__.py": "154fc091c3e6c84b3f12e2c1d687ad545fc5859e5465289880aa4f51ba475da8",
+        "flop_model_artifact/canonical.py": "d0da5697e126f4417d6000b1b31a56f54886c0a7cd8818b241f1435d0ac70436",
+        "flop_model_artifact/decode_policy.py": "1555577dc47fc0cc6778018a25b066c0f0d8fe7bc6a8558ad5ec42119b92160f",
+        "flop_model_artifact/dmverity.py": "617c8612bd34b26974b413176a7b806851338c18abce44e44d70a730bf4a3c5a",
+        "flop_model_artifact/members.py": "b65b543be15800f2f2600da2ff73ffef95f1082bff2a53195e0e093fd285b310",
+        "flop_model_artifact/pack.py": "debeafa4022812bf3bad9b391e1a296ccdd1c74129f80a79f2510352efc3ebef"
+      }
+    }
+  ]
+}

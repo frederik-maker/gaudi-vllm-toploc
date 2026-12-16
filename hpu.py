@@ -1,0 +1,131 @@
+"""vLLM v1 single-HPU engine. Import this entry point before importing torch."""
+
+import os
+
+os.environ.update(
+    PT_HPU_LAZY_MODE="0",
+    VLLM_ENABLE_V1_MULTIPROCESSING="0",
+    VLLM_NO_USAGE_STATS="1",
+    HF_HUB_OFFLINE="1",
+    TOKENIZERS_PARALLELISM="false",
+)
+
+import json
+import threading
+from importlib.metadata import version
+from pathlib import Path
+
+from backend import Backend, Spec, calibration, chat_codec, check
+from capture import require
+
+
+def check_model(spec):
+    check(
+        (spec.width, spec.name.lower()) in {(4096, "qwen/qwen3-8b"), (5120, "qwen/qwen3-14b")},
+        "Expected Qwen3-8B or 14B",
+    )
+
+
+class GaudiEngine:
+    projection = None
+
+    def __init__(self, spec):
+        check_model(spec)
+        self.owner = threading.get_ident()
+        versions = {p: version(p) for p in ("vllm", "vllm-gaudi", "transformers", "torch")}
+        check(
+            versions["vllm"] in ("0.26.0", "0.26.0+empty")
+            and versions["vllm-gaudi"].split("+")[0] == "0.26.0"
+            and versions["transformers"] == "5.14.1"
+            and versions["torch"].split("+")[0] == "2.11.0",
+            "Wrong inference stack",
+        )
+        import habana_frameworks.torch.core  # noqa: F401
+        import torch
+        from vllm import LLM
+        from vllm_gaudi.v1.worker.hpu_model_runner import HPUModelRunner
+
+        check(torch.hpu.is_available() and torch.hpu.device_count() == 1, "Expose exactly one HPU")
+        device = torch.hpu.get_device_name(0)
+        check("GAUDI2" in device.upper().replace(" ", ""), "This profile targets Gaudi 2")
+        check(not calibration.logits_plugins(), "Logits processor plugins are unsupported")
+        window = spec.profile["max_model_len"]
+        self.llm = LLM(
+            model=str(spec.path),
+            tokenizer=str(spec.path),
+            trust_remote_code=False,
+            load_format="safetensors",
+            dtype="bfloat16",
+            tensor_parallel_size=1,
+            pipeline_parallel_size=1,
+            distributed_executor_backend="uni",
+            enable_prefix_caching=False,
+            enable_chunked_prefill=False,
+            enforce_eager=True,
+            async_scheduling=False,
+            max_num_seqs=1,
+            max_model_len=window,
+            max_num_batched_tokens=window,
+            disable_log_stats=True,
+        )
+        core = self.llm.llm_engine.engine_core.engine_core
+        runner = core.model_executor.driver_worker.worker.model_runner
+        require(isinstance(runner, HPUModelRunner), "Wrong worker")
+        cfg = runner.vllm_config
+        require(
+            not cfg.cache_config.enable_prefix_caching
+            and not cfg.scheduler_config.async_scheduling
+            and cfg.scheduler_config.max_num_seqs == 1
+            and cfg.speculative_config is None
+            and cfg.model_config.enforce_eager
+            and cfg.parallel_config.world_size == 1,
+            "Unexpected scheduling or cache settings",
+        )
+        self.model = runner.get_model()
+        weight = self.model.model.norm.weight
+        require(
+            type(self.model).__name__ == "Qwen3ForCausalLM"
+            and weight.device.type == "hpu"
+            and tuple(weight.shape) == (spec.width,)
+            and weight.dtype == torch.bfloat16,
+            "Wrong final norm",
+        )
+        self.tokenizer = self.llm.get_tokenizer()
+        self.report = dict(
+            device=device, versions=versions, codec_version_match=chat_codec.runtime_pinned()
+        )
+
+    def generate(self, ids, params):
+        require(threading.get_ident() == self.owner, "Generate called on wrong thread")
+        from vllm import SamplingParams
+        from vllm.inputs import TokensPrompt
+
+        return self.llm.generate(
+            [TokensPrompt(prompt_token_ids=list(ids))], SamplingParams(**params), use_tqdm=False
+        )
+
+
+def load():
+    path = Path(os.environ["MODEL_DIR"]).resolve(strict=True)
+    policy = json.loads(
+        Path(os.environ["DECODE_POLICY_FILE"]).read_text()
+        if "DECODE_POLICY_FILE" in os.environ
+        else os.environ["DECODE_POLICY"]
+    )
+    spec = Spec.measure(
+        path,
+        os.environ["MODEL_NAME"],
+        os.environ["MODEL_HASH"],
+        policy,
+        os.environ["DECODE_POLICY_HASH"],
+    )
+    service = Backend(spec, GaudiEngine(spec), os.getenv("CALIBRATION_ENABLED") == "1")
+    # A non-bucket-aligned cold prompt must replay on the actual loaded engine.
+    ids = [42, 17, 31, 11, 37, 13, 43]
+
+    def sample():
+        output, rows = service.run(ids, dict(max_tokens=1, temperature=0.0, seed=0))
+        return list(output.token_ids), rows
+
+    require(sample() == sample(), "Non-deterministic startup capture")
+    return service

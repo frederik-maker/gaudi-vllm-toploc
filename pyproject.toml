@@ -1,0 +1,11 @@
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+exclude = ["_flop", ".venv"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+ignore = ["E402"]  # Install local codec path and HPU flags before imports.
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
