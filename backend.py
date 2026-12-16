@@ -1,6 +1,7 @@
 """Request and receipt boundary. The engine stays on its owning thread."""
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -96,6 +97,8 @@ class Backend:
 
     def health(self):
         s = self.spec
+        image_id = os.environ.get("GAUDI_IMAGE_ID", "")
+        revision = image_id if re.fullmatch(r"sha256:[0-9a-f]{64}", image_id) else None
         return dict(
             ok=True,
             model=s.name,
@@ -110,7 +113,7 @@ class Backend:
             calibration=dict(
                 available=self.calibration, refusal=None if self.calibration else "disabled"
             ),
-            image=dict(version="gaudi-experimental", revision=None),
+            image=dict(version="gaudi-experimental", revision=revision),
             qualification=dict(status="experimental", network_approved=False, **self.engine.report),
             chat_profile=chat_codec.PROFILE if self.engine.report["codec_version_match"] else None,
         )

@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from catalog import DEFAULT, MODELS, select, validate_config, verify_entry
-from profiles import serving_inputs
+from profiles import qualification_inputs, serving_inputs
 from weights import cached
 
 BASE = Path(__file__).resolve().parent
@@ -23,7 +23,10 @@ def options(argv):
         description="Run a single Gaudi 2 TOPLOC candidate. Default: test and try an interactive completion.",
     )
     parser.add_argument(
-        "action", nargs="?", choices=["demo", "check", "serve", "list", "plan"], default="demo"
+        "action",
+        nargs="?",
+        choices=["demo", "check", "serve", "list", "plan", "worker-check", "release-check"],
+        default="demo",
     )
     parser.add_argument(
         "--model", help="8b (default), 14b, 32b-fp8, or another model from ./gaudi list"
@@ -96,6 +99,8 @@ def command(args, row, model_dir, image, interactive):
         f"HABANA_VISIBLE_DEVICES={args.device}",
         "-e",
         "MODEL_NAME=" + row["repo"],
+        "-e",
+        "GAUDI_IMAGE_ID=" + image,
     ]
     if os.getuid() != 0:
         cmd.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
@@ -105,6 +110,8 @@ def command(args, row, model_dir, image, interactive):
         cmd.extend(["--group-add", str(gid)])
     if args.action == "serve":
         return cmd + ["-i", "-p", f"127.0.0.1:{args.port}:8000", image, "server.py"]
+    if args.action == "release-check":
+        return cmd + ["-i", "--network", "none", image, "qualify.py", "--release"]
     if not args.model_dir:
         cmd += ["-e", "EXPECTED_CONTENT_ROOT=" + row["content_root"]]
     if interactive:
@@ -114,6 +121,11 @@ def command(args, row, model_dir, image, interactive):
 
 def main(argv=None):
     args = options(argv)
+    if args.action == "worker-check":
+        from worker_check import audit
+
+        print(json.dumps(audit(), indent=2))
+        return
     if args.action == "list":
         for key, row in MODELS.items():
             print(description(key, row))
@@ -127,12 +139,14 @@ def main(argv=None):
         return
     if args.model_dir:
         validate_config(row["repo"], json.loads((args.model_dir / "config.json").read_text()))
+    if args.action == "release-check" and "release" not in row:
+        raise ValueError("release-check requires 8b or 32b-fp8")
     preflight()
-    secret = (
-        serving_inputs(row, args.model_dir, cache=args.cache, port=args.port)
-        if args.action == "serve"
-        else None
-    )
+    payload = None
+    if args.action == "serve":
+        payload = serving_inputs(row, args.model_dir, cache=args.cache, port=args.port)
+    elif args.action == "release-check":
+        payload = qualification_inputs(row)
     print(
         "Preparing Intel runtime and checkpoint. The first run downloads uncached files.",
         flush=True,
@@ -148,9 +162,12 @@ def main(argv=None):
             args.action == "demo" and sys.stdin.isatty() and sys.stdout.isatty(),
         )
     print("Starting", args.action, "on HPU", args.device, flush=True)
-    if secret:
-        print(f"Backend address once ready: http://127.0.0.1:{args.port}", flush=True)
-    subprocess.run(cmd, input=secret, check=True)
+    if args.action == "serve":
+        print(
+            f"Worker on the same host network: OPENAI_BASE_URL=http://127.0.0.1:{args.port}/v1",
+            flush=True,
+        )
+    subprocess.run(cmd, input=payload, check=True)
 
 
 if __name__ == "__main__":

@@ -62,7 +62,7 @@ The full CPU run passed the published validate_capture.py checks with the HTTP t
 | Wrong prompt hash | Rejected |
 | Separate tokenizer load and replay | Identical render hashes |
 
-The short CPU suite passed 35 tests. The two runs matched on all fixture values above. Starlette emitted a deprecation warning about the HTTPX test transport. These checks do not run a live chain validator.
+The short CPU suite passed 41 tests. The two runs matched on all fixture values above. Starlette emitted a deprecation warning about the HTTPX test transport. These checks do not run a live chain validator.
 
 ## Model headers and launcher
 
@@ -101,6 +101,12 @@ The launcher verified a complete cached 0.6B snapshot, using a preexisting weigh
 ## Failure tests
 
 Synthetic tensors use flat and batched shapes, an extra residual, padded rows and a separate projection input. The tests require refusal on changed token IDs, bad positions, an unexpected padding value, an incomplete prompt, FP32 activations, a wrong projected row and a different decode trajectory. Other tests cover busy admission, credential checks, policy mismatch, disabled calibration, request size and runtime file tampering.
+
+## Worker and inventory integration
+
+The read-only inspection downloaded the pinned public 0.1.745 and 0.1.768 worker layers. Both sets of example model names, hashes, measured roots, activation precisions and decode policy hashes matched the two published entries in this repo. The [release note](GAUDI-ENABLEMENT.md) records the NVIDIA-specific checks by byte offset. This is static analysis.
+
+Four Node tests passed using synthetic host observations. The two declaration vectors were checked against @polkadot/types 17.0.2 and @polkadot/util-crypto 14.0.3. The last test runs with `POLKADOT_TEST=1 node --test tests/inventory.test.mjs` when those libraries are available. The other three use only built-in Node modules.
 
 ## Still unverified
 

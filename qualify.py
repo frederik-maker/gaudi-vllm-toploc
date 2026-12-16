@@ -159,6 +159,8 @@ def exercise(load, *, full_replay=True, interactive=False):
         report = dict(
             upstream_capture="pass" if full_replay else "not run",
             profile=health["qualification"],
+            image=health["image"],
+            context=health["serving_profile"]["max_model_len"],
             model=health["model"],
             model_root=health["model_hash"],
             local_policy_hash=health["decode_policy_hash"],
@@ -201,7 +203,35 @@ def exercise(load, *, full_replay=True, interactive=False):
         return report
 
 
+def release_check():
+    import sys
+
+    import hpu
+    from capture import require
+    from catalog import select
+
+    row = select(os.environ["MODEL_NAME"])
+    data = json.loads(sys.stdin.buffer.read((1 << 21) + 1))
+    require(
+        set(data) == {"MODEL_HASH", "DECODE_POLICY_HASH", "DECODE_POLICY"}
+        and data["MODEL_HASH"] == row["content_root"]
+        and data["DECODE_POLICY_HASH"] == row["release"]["policy_hash"]
+        and digest(data["DECODE_POLICY"]) == row["release"]["profile_sha256"],
+        "Incorrect release inputs",
+    )
+    os.environ.update(data, CALIBRATION_ENABLED="1")
+    result = exercise(hpu.load)
+    require(result["profile"]["codec_version_match"], "Unqualified FLOP chat codec version pair")
+    print("Release replay passed locally. Paid Testnet admission and settlement remain untested.")
+
+
 if __name__ == "__main__":
+    import sys
+
+    if sys.argv[1:] == ["--release"]:
+        release_check()
+        sys.exit(0)
+
     from hpu import Backend, GaudiEngine
 
     def load():

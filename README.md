@@ -1,5 +1,7 @@
 # Gaudi 2 · vLLM + TOPLOC
 
+**[FLOP Labs · paid Testnet release steps](GAUDI-ENABLEMENT.md)** — worker code locations, Gaudi inventory adapter and one command to test the published 8B profile.
+
 Run Qwen3 on one Intel Gaudi 2, inspect a real answer and its TOPLOC lanes, then replay the request with FLOP’s capture checker.
 
 ~~~sh
@@ -11,6 +13,16 @@ Use an idle Gaudi 2 host with x86-64 Linux, Python 3.10+, Git, Docker and [Intel
 The demo uses no key, opens no port and runs inference without network access. On success you get a JSON report and an interactive prompt for short completions. Press Enter on an empty line to exit. The first run needs network access for setup. Later runs reuse the Docker layers and weights.
 
 **[CPU validation passed](VALIDATION.md) · Gaudi 2 results pending.** This is an independent candidate. The [testnet guide](https://docs.flop.network/docs/run-miner?network=testnet) currently lists Gaudi 2 for calibration only. This code cannot change that policy.
+
+## Release checks
+
+~~~sh
+cd gaudi-vllm-toploc
+./gaudi worker-check       # audit both pinned worker images, no Docker or HPU
+./gaudi release-check      # real 8B policy and full-context replay on HPU 0
+~~~
+
+The default demo and `check` use a short local policy. The release check loads FLOP’s published policy, uses a private in-process test client and checks the installed chat codec. It does not read a serving credential. For an existing proof bundle, set `DECODE_POLICY_FILE` to the original profile.json.
 
 ## Pick a model
 

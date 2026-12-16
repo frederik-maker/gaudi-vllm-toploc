@@ -114,3 +114,26 @@ def serving_inputs(row, local, *, cache, port):
         )
     fields["CALIBRATION_ENABLED"] = "1" if os.getenv("CALIBRATION_ENABLED") == "1" else "0"
     return (json.dumps(fields) + "\n").encode()
+
+
+def qualification_inputs(row):
+    """Replay only a published policy, without reading any serving credential."""
+    release = row.get("release")
+    if not release:
+        raise ValueError("release-check requires 8b or 32b-fp8")
+    location = os.environ.get("DECODE_POLICY_FILE")
+    if location:
+        with Path(location).open("rb") as f:
+            blob = f.read(1 << 20)
+            if f.read(1) or hashlib.sha256(blob).hexdigest() != release["profile_sha256"]:
+                raise ValueError("Local profile.json does not match the published release")
+        policy = blob.decode()
+    else:
+        policy = profile(row)
+    return json.dumps(
+        {
+            "MODEL_HASH": row["content_root"],
+            "DECODE_POLICY_HASH": release["policy_hash"],
+            "DECODE_POLICY": policy,
+        }
+    ).encode()
