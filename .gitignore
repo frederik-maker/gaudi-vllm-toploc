@@ -1,0 +1,11 @@
+_flop/
+__pycache__/
+.*cache/
+.venv/
+*.pyc
+*.env
+*.pem
+*.key
+*.log
+*.safetensors
+local/
