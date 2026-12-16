@@ -15,7 +15,7 @@ RUN python3 -m pip install 'transformers==5.14.1' 'fastapi==0.135.3' 'httpx==0.2
     python3 -c 'from importlib.metadata import version as v; assert v("vllm") in ("0.26.0","0.26.0+empty") and v("vllm-gaudi").split("+")[0]=="0.26.0" and v("torch").split("+")[0]=="2.11.0", "unexpected Intel runtime"' && \
     mkdir -p /tmp/gaudi-home && chmod 1777 /tmp/gaudi-home
 COPY --from=codec /codec/ ./
-COPY --chmod=644 backend.py capture.py catalog.py models.lock.json hpu.py server.py qualify.py replay.py ./
+COPY --chmod=644 backend.py capture.py catalog.py models.lock.json hpu.py server.py qualify.py replay.py replica_pool.py pool_check.py ./
 ENV HOME=/tmp/gaudi-home HABANA_LOGS=/tmp/gaudi-home/logs HF_HUB_OFFLINE=1 MODEL_DIR=/model MODEL_NAME=Qwen/Qwen3-8B
 USER 10001
 RUN python3 -c 'import runtime; runtime.verify(runtime.ROOT)'

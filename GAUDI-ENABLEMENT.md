@@ -1,18 +1,20 @@
 # Gaudi 2 · paid Testnet release
 
-**Request to FLOP Labs** — ship one Gaudi 2 miner pack that takes a newly sponsored account from signed TPC measurement through a paid Qwen3-8B session and renewal. Start with the worker’s fixed OpenAI-compatible backend on one card. This path can leave the NVIDIA multi-model controller unchanged.
+**Request to FLOP Labs** — ship one Gaudi 2 miner pack that takes a newly sponsored account from signed TPC measurement through paid inference and renewal on an eight-card node. Use one OpenAI-compatible model route and one account per node. The candidate supports eight data-parallel replicas of Qwen3-8B or Qwen3-32B-FP8. This path can leave the NVIDIA multi-model controller unchanged.
 
 The [Testnet installer guide](https://docs.flop.network/docs/run-miner?network=testnet) currently covers first calibration for already bonded Gaudi 2 accounts. New sponsorship, serving and renewal still need FLOP support. The public worker exposes a concrete hardware incompatibility. The private issuer and sponsor configuration cannot be determined from that image.
 
 ## Run the candidate
 
-On an idle x86-64 Linux Gaudi 2 host with the Intel driver, Habana Docker runtime, Python 3.10+ and Git, run
+On an idle x86-64 Linux host with eight Gaudi 2 cards with the Intel driver, Habana Docker runtime, Python 3.10+ and Git, run
 
 ~~~sh
-git clone --depth 1 https://github.com/frederik-maker/gaudi-vllm-toploc.git && ./gaudi-vllm-toploc/gaudi release-check
+git clone --depth 1 https://github.com/frederik-maker/gaudi-vllm-toploc.git && ./gaudi-vllm-toploc/gaudi release-check --cards 8
 ~~~
 
-This downloads the pinned 8B weights (16.4 GB), Intel runtime and FLOP profile. Supply an existing checkpoint with `--model-dir` or the exact published profile via `DECODE_POLICY_FILE`. Inference runs offline with no listener or wallet. The test remeasures the checkpoint, validates the policy, exercises TOPK, DIFR and calibration evidence, and runs FLOP’s capture checker including near-limit prefill. A mismatched chat codec fails qualification. **Hardware results pending.** A local pass does not grant network access.
+For 32B-FP8 append `--model 32b-fp8` to both the check and serve commands. Omit `--cards 8` for one card.
+
+The default downloads the pinned 8B weights (16.4 GB), Intel runtime and FLOP profile. Supply an existing checkpoint with `--model-dir` or the exact published profile via `DECODE_POLICY_FILE`. Inference runs offline with no listener or wallet. The test remeasures the checkpoint, validates the policy, launches eight isolated replicas, then runs 64 TOPLOC-bound turns and 64 short calibration requests through one router. It compares output tokens, proof lanes and evidence roots and runs FLOP’s capture checker including near-limit prefill. A mismatched chat codec fails qualification. **Hardware results pending.** A local pass does not grant network access.
 
 ## The worker change
 
@@ -54,9 +56,9 @@ checkDeclaration({
 
 The helper compares the SCALE-encoded remark and optional fingerprint with the finalized commitment. FLOP must confirm the standalone client’s canonical representation. If it differs, use the same upstream encoder on both paths. A grouped inventory alone cannot authenticate individual cards. Never replace a declared identity to make the comparison pass.
 
-### Fixed route
+### One model route for eight cards
 
-After the GPU test, `./gaudi serve` starts the local candidate. The following fields are a worker integration fragment for a shared host network. Use the same read-only weights in both processes. Inject the backend credential privately into the worker as `INFERENCE_API_KEY`. Keep the session, account, chain, mailbox and DA configuration in the official installer.
+After the GPU test, `./gaudi serve --cards 8` starts the local candidate. Set `CALIBRATION_ENABLED=1` when the worker also needs the private calibration route. Use authenticated `GET /pool` for per-card counts. Confirm all eight replicas are present at `GET /health` before advertising capacity. The following fields are a worker integration fragment for a shared host network. Mount the same read-only weights for the worker and all replicas. Inject the backend credential privately into the worker as `INFERENCE_API_KEY`. Keep the session, account, chain, mailbox and DA configuration in the official installer.
 
 ~~~sh
 MINER_BACKEND=openai
@@ -77,6 +79,6 @@ The worker appends `/chat/completions` and reads authenticated `/health` at the 
 
 - Verify an eligible new account can enroll, finalize its first cap, restart without changing the declaration and renew.
 - Confirm a signed readiness proof and an admitted buyer route. Send one independent paid turn. Verify its captured TOPLOC evidence, DA publication, finalized settlement and actual voucher credit.
-- Repeat under the intended card layout before advertising that capacity. The candidate uses one HPU per process and one sequence at a time. An eight-card measurement alone does not establish eight-card serving.
+- Confirm eight devices were measured, all eight receive concurrent work through the official worker, and the signed capacity matches that layout. Test renewal and a device failure. The local burst does not establish the worker’s actual dispatch concurrency.
 
-**Why start here?** Both worker examples match the 8B BF16 and 32B-FP8 roots and policy hashes. The 8B profile avoids FP8 kernel qualification and the [two-route provisioning path](https://github.com/flop-labs/network/blob/main/networks/testnet-model-routes.md). The same release check accepts `--model 32b-fp8` for a separate hardware run. DeepSeek V4.1 and Kimi K3.1 each have explicit checkpoint and architecture requirements in both workers. They need their own compatible runner and capture validation.
+**Why start here?** Both worker examples match the 8B BF16 and 32B-FP8 roots and policy hashes. The 8B profile avoids FP8 kernel qualification and the [two-route provisioning path](https://github.com/flop-labs/network/blob/main/networks/testnet-model-routes.md). Use the matching model name, slug, root, precision and policy from the worker’s second example for 32B-FP8. DeepSeek V4.1 and Kimi K3.1 each have explicit checkpoint and architecture requirements in both workers. They need their own compatible runner and capture validation.

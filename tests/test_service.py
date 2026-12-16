@@ -60,7 +60,10 @@ def test_refusal(client, caplog):
     assert client.post(PATH, json=[]).status_code == 400
     assert client.post(PATH, content=b"X" * (MAX_BODY + 1)).status_code == 413
     assert client.post("/v1/calibration/generate", json={}).status_code == 404
+    failed = threading.Event()
+    client.app.state.on_engine_failure = failed.set
     result = client.post(PATH, json={"fail": True})
+    assert failed.is_set()
     assert result.status_code == 503 and "internal" not in result.text
     assert client.get("/health").status_code == 503
     assert "internal details" in caplog.text

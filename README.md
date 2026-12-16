@@ -1,6 +1,28 @@
 # Gaudi 2 · vLLM + TOPLOC
 
-**[FLOP Labs · paid Testnet release steps](GAUDI-ENABLEMENT.md)** — worker code locations, Gaudi inventory adapter and one command to test the published 8B profile.
+Serve one Qwen3 checkpoint across eight Gaudi 2 cards behind a single worker endpoint. Each card runs an independent copy with its own TOPLOC capture. A one-card demo is also available.
+
+**[FLOP Labs · Testnet integration](GAUDI-ENABLEMENT.md)** · [CPU results](VALIDATION.md) · [Eight-card launcher](node_launch.py) · [Router](replica_pool.py)
+
+### Eight-card quick start
+
+On a dedicated, idle x86-64 Linux host with eight Gaudi 2 cards, Python 3.10+, Git, Docker and the [Intel driver and Habana runtime](https://docs.habana.ai/en/latest/Installation_Guide/index.html), run
+
+~~~sh
+git clone --depth 1 https://github.com/frederik-maker/gaudi-vllm-toploc.git && ./gaudi-vllm-toploc/gaudi release-check --cards 8
+~~~
+
+The local check opens no port. It runs 64 bound requests, 64 short calibration requests and FLOP’s capture checker through the router. It requires matching cold replay and evidence across replicas. To start the private backend after qualification, use
+
+~~~sh
+./gaudi-vllm-toploc/gaudi serve --cards 8
+~~~
+
+Append `--model 32b-fp8` to both commands to exercise the second published profile. The default is 8B BF16. Use the same model and policy in the worker. For an existing worker, set `INFERENCE_API_KEY_FILE` to its private backend credential before starting the service. Neither command registers a miner or signs a transaction.
+
+**Hardware validation pending.** The eight-replica CPU test covers the router and proof paths. Actual Gaudi inference, signed enrollment and paid settlement require an authorized host and a supported [FLOP Testnet release](https://docs.flop.network/docs/run-miner?network=testnet).
+
+### One-card demo
 
 Run Qwen3 on one Intel Gaudi 2, inspect a real answer and its TOPLOC lanes, then replay the request with FLOP’s capture checker.
 
@@ -12,7 +34,21 @@ Use an idle Gaudi 2 host with x86-64 Linux, Python 3.10+, Git, Docker and [Intel
 
 The demo uses no key, opens no port and runs inference without network access. On success you get a JSON report and an interactive prompt for short completions. Press Enter on an empty line to exit. The first run needs network access for setup. Later runs reuse the Docker layers and weights.
 
-**[CPU validation passed](VALIDATION.md) · Gaudi 2 results pending.** This is an independent candidate. The [testnet guide](https://docs.flop.network/docs/run-miner?network=testnet) currently lists Gaudi 2 for calibration only. This code cannot change that policy.
+## How eight-card serving works
+
+~~~text
+one worker → 127.0.0.1:8000/v1 → private router
+                                  ├─ module 0 · checkpoint + TOPLOC
+                                  ├─ module 1 · checkpoint + TOPLOC
+                                  ├─ modules 2 through 6
+                                  └─ module 7 · checkpoint + TOPLOC
+~~~
+
+- The launcher reads [Intel’s index-to-module mapping](https://docs.habana.ai/en/latest/Orchestration/Multiple_Tenants_on_HPU/Multiple_Dockers_each_with_Single_Workload.html) at startup. It requires eight unique bus addresses, indices and module IDs with PCI ID `1da3:1020`. The router uses Docker’s runc runtime. Each decoder has one device, no network, and a private Unix socket. The checkpoint is downloaded once and mounted read-only. Each card needs enough HBM for the complete model and its working memory.
+- The router forwards the original request body to one idle replica. It accepts eight simultaneous turns and queues up to 56 more for up to 30 seconds. Saturation returns HTTP 503. No automatic replay follows a failed POST. The scheduler preserves a running job’s slot if its caller disconnects.
+- Authenticated `GET /health` requires matching healthy replicas and reports `data_parallel_size=8`, `tensor_parallel_size=1`. Authenticated `GET /pool` shows ready and busy module IDs, queue depth, peak simultaneous work and per-module completions. An unavailable replica takes the group out of full readiness. Existing work can finish on surviving replicas.
+- In serving mode a failed decoder may restart twice independently. A third exit ends the node. The release check fails on the first decoder exit. Keep the launcher in the foreground. On SIGTERM it stops the router first and then its own containers.
+- The worker owns enrollment, signing, reservations and paid sessions. It must support the measured card layout and send concurrent requests to utilize the group. The local test exercises small deterministic workloads. FLOP’s official hardware benchmark and signed calibration remain separate.
 
 ## Release checks
 
@@ -73,7 +109,7 @@ The service accepts MODEL_NAME, MODEL_DIR, MODEL_HASH, DECODE_POLICY_HASH, DECOD
 | POST /v1/chat/completions | Bound text or serialized flop.chat-turn.v2 request. See the [request builder](qualify.py). |
 | POST /v1/calibration/generate | Exact greedy run with per-position evidence. Enable with CALIBRATION_ENABLED=1. |
 
-Only one sequence runs at a time. A busy backend returns HTTP 503. A failed capture also makes health unavailable. The calibration route is separate from FLOP’s first-calibration GPU test.
+Each replica handles one sequence at a time. In single-card mode a busy backend returns HTTP 503. A failed capture makes health unavailable. The calibration route is separate from FLOP’s first-calibration GPU test.
 
 ## What to review first
 

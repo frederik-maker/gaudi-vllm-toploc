@@ -20,7 +20,7 @@ BASE = Path(__file__).resolve().parent
 def options(argv):
     parser = argparse.ArgumentParser(
         prog="./gaudi",
-        description="Run a single Gaudi 2 TOPLOC candidate. Default: test and try an interactive completion.",
+        description="Run a one-card or eight-card Gaudi 2 TOPLOC candidate. Default: test and try an interactive completion.",
     )
     parser.add_argument(
         "action",
@@ -31,7 +31,15 @@ def options(argv):
     parser.add_argument(
         "--model", help="8b (default), 14b, 32b-fp8, or another model from ./gaudi list"
     )
-    parser.add_argument("--device", default="0", help="Physical HPU index, default 0")
+    devices = parser.add_mutually_exclusive_group()
+    devices.add_argument("--device", default="0", help="Physical HPU index, default 0")
+    devices.add_argument(
+        "--cards",
+        type=int,
+        choices=(1, 8),
+        default=1,
+        help="Eight local replicas behind one worker endpoint",
+    )
     parser.add_argument(
         "--model-dir",
         type=Path,
@@ -46,6 +54,8 @@ def options(argv):
     args = parser.parse_args(argv)
     if not re.fullmatch(r"0|[1-9][0-9]?", args.device) or not 1024 <= args.port <= 65535:
         parser.error("Expected one numeric device ID and an unprivileged TCP port")
+    if args.cards == 8 and args.action not in ("serve", "release-check", "plan"):
+        parser.error("--cards 8 supports serve, release-check and plan")
     if args.action == "serve":
         if not args.model_dir and os.getenv("MODEL_DIR"):
             args.model_dir = Path(os.environ["MODEL_DIR"])
@@ -83,7 +93,7 @@ def build():
         return digest
 
 
-def command(args, row, model_dir, image, interactive):
+def engine_command(device, row, model_dir, image):
     path = model_dir.resolve()
     if "," in str(path):
         raise ValueError("Choose a model directory without commas")
@@ -96,7 +106,7 @@ def command(args, row, model_dir, image, interactive):
         "--mount",
         f"type=bind,src={path},dst=/model,readonly",
         "-e",
-        f"HABANA_VISIBLE_DEVICES={args.device}",
+        f"HABANA_VISIBLE_DEVICES={device}",
         "-e",
         "MODEL_NAME=" + row["repo"],
         "-e",
@@ -108,6 +118,11 @@ def command(args, row, model_dir, image, interactive):
         {p.stat().st_gid for p in Path("/dev/accel").glob("accel*") if p.is_char_device()}
     ):
         cmd.extend(["--group-add", str(gid)])
+    return cmd
+
+
+def command(args, row, model_dir, image, interactive):
+    cmd = engine_command(args.device, row, model_dir, image)
     if args.action == "serve":
         return cmd + ["-i", "-p", f"127.0.0.1:{args.port}:8000", image, "server.py"]
     if args.action == "release-check":
@@ -135,13 +150,21 @@ def main(argv=None):
     print(description("Selected", row), flush=True)
     if args.action == "plan":
         print("Revision", row["revision"], "\nPinned download root", row["content_root"])
-        print("HPU", args.device, "|", args.model_dir or args.cache / row["revision"])
+        print(
+            "DP=8 | 8 isolated replicas" if args.cards == 8 else "HPU " + args.device,
+            "|",
+            args.model_dir or args.cache / row["revision"],
+        )
         return
     if args.model_dir:
         validate_config(row["repo"], json.loads((args.model_dir / "config.json").read_text()))
     if args.action == "release-check" and "release" not in row:
         raise ValueError("release-check requires 8b or 32b-fp8")
     preflight()
+    if args.cards == 8:
+        from node_launch import detect, run_node
+
+        devices = detect()
     payload = None
     if args.action == "serve":
         payload = serving_inputs(row, args.model_dir, cache=args.cache, port=args.port)
@@ -154,13 +177,16 @@ def main(argv=None):
     with ThreadPoolExecutor(1) as pool:
         image = pool.submit(build)
         model_dir = args.model_dir or cached(row, args.cache)
-        cmd = command(
-            args,
-            row,
-            model_dir,
-            image.result(),
-            args.action == "demo" and sys.stdin.isatty() and sys.stdout.isatty(),
-        )
+        image_id = image.result()
+    if args.cards == 8:
+        return run_node(engine_command, args, row, model_dir, image_id, payload, devices)
+    cmd = command(
+        args,
+        row,
+        model_dir,
+        image_id,
+        args.action == "demo" and sys.stdin.isatty() and sys.stdout.isatty(),
+    )
     print("Starting", args.action, "on HPU", args.device, flush=True)
     if args.action == "serve":
         print(

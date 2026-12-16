@@ -69,6 +69,8 @@ def create_app(load, key):
                 raise HTTPException(400, "Invalid request or binding") from None
             except Exception as err:
                 state.failed = True
+                if stop := getattr(state, "on_engine_failure", None):
+                    stop()
                 # CaptureError contains only fixed diagnostics from our own hook.
                 from capture import CaptureError
 
@@ -122,6 +124,18 @@ if __name__ == "__main__":
         raise SystemExit("Bad inference configuration")
     os.environ.update(inputs)
     del inputs
+    socket_mode = sys.argv[1:] == ["--socket"]
+    if socket_mode:
+        # After Docker has restricted the physical device index, select its
+        # corresponding module ID before importing any Habana runtime.
+        os.environ["HABANA_VISIBLE_MODULES"] = os.environ["HLS_MODULE_ID"]
     app = app_factory()
     os.environ.pop("INFERENCE_API_KEY", None)
-    uvicorn.run(app, host="0.0.0.0", port=8000, access_log=False)
+    if socket_mode:
+        worker = uvicorn.Server(
+            uvicorn.Config(app, uds="/channel/engine.sock", access_log=False, proxy_headers=False)
+        )
+        app.state.on_engine_failure = lambda: setattr(worker, "should_exit", True)
+        worker.run()
+    else:
+        uvicorn.run(app, host="0.0.0.0", port=8000, access_log=False)

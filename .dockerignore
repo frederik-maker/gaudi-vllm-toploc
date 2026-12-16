@@ -9,3 +9,5 @@
 !replay.py
 !catalog.py
 !models.lock.json
+!replica_pool.py
+!pool_check.py

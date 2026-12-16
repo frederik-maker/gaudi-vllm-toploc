@@ -62,24 +62,22 @@ The full CPU run passed the published validate_capture.py checks with the HTTP t
 | Wrong prompt hash | Rejected |
 | Separate tokenizer load and replay | Identical render hashes |
 
-The short CPU suite passed 41 tests. The two runs matched on all fixture values above. Starlette emitted a deprecation warning about the HTTPX test transport. These checks do not run a live chain validator.
+The short CPU fixture passed. The two runs matched on all fixture values above. Starlette emitted a deprecation warning about the HTTPX test transport. These checks do not run a live chain validator.
 
-## Model headers and launcher
+## Eight-replica CPU run
 
-All 59 safetensors shards were checked by range requests against the locked revisions. The shard headers agreed with the file lengths and model indices. The model's final normalization weight was BF16 in every case, including the FP8 checkpoint. This only verifies the saved tensor layout. The live hook separately checks the activation dtype and the row presented to the logits processor.
+Eight independent Qwen3-0.6B model graphs used the same read-only BF16 parameter storage on CPU. Each graph had its own capture hooks, server and Unix socket. The real router dispatched requests through the same HTTP handlers used for the HPU target.
 
-| Model | Tensors | Final norm width |
-| --- | ---: | ---: |
-| 0.6B | 311 | 1,024 |
-| 1.7B | 311 | 2,048 |
-| 4B | 398 | 2,560 |
-| 8B | 399 | 4,096 |
-| 14B | 443 | 5,120 |
-| 30B-A3B | 18,867 | 2,048 |
-| 32B | 707 | 5,120 |
-| 32B-FP8 | 1,155 | 5,120 |
+| Local workload | Result |
+| --- | --- |
+| 64 turns with distinct task hashes | 64 matching bindings, eight jobs in flight at peak |
+| Repeated text and seed | Same TOPK lanes and token IDs across replicas |
+| 64 calibration requests, five prompt tokens and three generated tokens | Seven rows per request, every evidence root recomputed, identical roots and tokens |
+| Distribution in the recorded run | Eight turns and eight calibration requests per replica |
 
-The launcher verified a complete cached 0.6B snapshot, using a preexisting weight file and downloading the metadata. It reproduced both published content roots for 8B and 32B-FP8 from the per-file digests. The Linux build, public registry policy download, Docker invocation and hardware paths were checked through metadata, source inspection or simulated responses only. The Intel image manifest and configuration were fetched and their digests verified.
+Reproduce with `DP8_QWEN_DIR=/path/to/Qwen3-0.6B OMP_NUM_THREADS=1 python -m pytest -s tests/test_pool.py` after installing the test dependencies and codec. Scheduling can change the per-replica counts. Other tests cover mismatched profiles, invalid device mapping, dropped connections, cancellation, queue deadlines, replica restarts and shutdown order.
+
+These results cover CPU inference and routing. The host launcher, eight-container Habana setup, actual HPU capture, full release replay on HPU and official miner dispatch remain unverified.
 
 ## Model headers and launcher
 

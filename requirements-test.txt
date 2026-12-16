@@ -4,3 +4,5 @@ fastapi==0.135.3
 httpx==0.29.0
 jinja2==3.1.6
 pytest==9.2.0
+
+uvicorn==0.58.0
